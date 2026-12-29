@@ -4,6 +4,20 @@ import wjson;
 @Version("1")
 
 @Test
+fn RootSelectionRetainsMembersAndDistinguishesNull() {
+    const doc = wjson.Parse(r#"{"rows":[{"x":null},{"x":1}]}"#);
+    const selected = jp.Query(doc.Root, "$");
+    Assert(selected.Ok);
+    AssertEq(selected.Values.Len(), 1);
+    const root = selected.Values.Get(0);
+    AssertEq(jp.Count(root, "$..x"), 2);
+    AssertEq(jp.Count(root, "$..missing"), 0);
+    AssertEq(jp.Count(root, "$..*"), 5);
+    wjson.Set(doc.Root, "extra", wjson.Null());
+    AssertEq(jp.Count(root, "$.extra"), 1);
+}
+
+@Test
 fn queries_keys_arrays_wildcards_and_descent(){
     const doc = wjson.Parse(r#"{"store":{"book":[{"title":"A","price":5},{"title":"B","price":8}],"open":true},"id":7}"#);
     Assert(doc.Ok);

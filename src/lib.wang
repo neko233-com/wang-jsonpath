@@ -7,37 +7,36 @@ pub class QueryResult {
     Ok: bool;
     Error: string;
     Values: List<wjson.JValue>;
+
+    fn CollectDesc(v: wjson.JValue, key: string) -> void {
+        const k: string = wjson.KindOf(v);
+        if (k == "object") {
+            if (wjson.HasKey(v, key)) { self.Values.Push(wjson.Get(v, key)); }
+            const keys: [string] = wjson.Keys(v);
+            var i: int32 = 0;
+            while (i < keys.Len()) { self.CollectDesc(wjson.Get(v, keys[i]), key); i += 1; }
+        } else if (k == "array") {
+            var j: int32 = 0;
+            while (j < wjson.Len(v)) { self.CollectDesc(wjson.At(v, j), key); j += 1; }
+        }
+    }
+
+    fn ExpandWildcard(v: wjson.JValue) -> void {
+        const k: string = wjson.KindOf(v);
+        if (k == "array") {
+            var i: int32 = 0;
+            while (i < wjson.Len(v)) { self.Values.Push(wjson.At(v, i)); i += 1; }
+        } else if (k == "object") {
+            const keys: [string] = wjson.Keys(v);
+            var j: int32 = 0;
+            while (j < keys.Len()) { self.Values.Push(wjson.Get(v, keys[j])); j += 1; }
+        }
+    }
 }
 
 fn Empty() -> QueryResult {
     const v: List<wjson.JValue> = List.New();
     return new QueryResult { Ok: true, Error: "", Values: v };
-}
-
-
-fn CollectDesc(v: wjson.JValue, key: string, out: List<wjson.JValue>) -> void {
-    const k: string = wjson.KindOf(v);
-    if (k == "object") {
-        if (wjson.HasKey(v, key)) { out.Push(wjson.Get(v, key)); }
-        const keys: [string] = wjson.Keys(v);
-        var i: int32 = 0;
-        while (i < keys.Len()) { CollectDesc(wjson.Get(v, keys[i]), key, out); i += 1; }
-    } else if (k == "array") {
-        var j: int32 = 0;
-        while (j < wjson.Len(v)) { CollectDesc(wjson.At(v, j), key, out); j += 1; }
-    }
-}
-
-fn ExpandWildcard(v: wjson.JValue, out: List<wjson.JValue>) -> void {
-    const k: string = wjson.KindOf(v);
-    if (k == "array") {
-        var i: int32 = 0;
-        while (i < wjson.Len(v)) { out.Push(wjson.At(v, i)); i += 1; }
-    } else if (k == "object") {
-        const keys: [string] = wjson.Keys(v);
-        var j: int32 = 0;
-        while (j < keys.Len()) { out.Push(wjson.Get(v, keys[j])); j += 1; }
-    }
 }
 
 fn Unquote(t: string) -> string {
@@ -53,7 +52,8 @@ pub fn Query(root: wjson.JValue, path: string) -> QueryResult {
         return new QueryResult { Ok: false, Error: "path_must_start_with_$", Values: v };
     }
     var cur: List<wjson.JValue> = List.New();
-    cur.Push(root);
+    // The empty JSON Pointer retains the shared object/array members of the root.
+    cur.Push(wjson.Pointer(root, ""));
     var i: int32 = 1;
     while (i < path.Len()) {
         const c: string = path.Substr(i, 1);
@@ -66,7 +66,7 @@ pub fn Query(root: wjson.JValue, path: string) -> QueryResult {
             var recursive: bool = false;
             if (path.Substr(i, 1) == ".") { recursive = true; i += 1; }
             if (i < path.Len() && path.Substr(i, 1) == "*") {
-                const next: List<wjson.JValue> = List.New();
+                const next = Empty();
                 var a: int32 = 0;
                 while (a < cur.Len()) {
                     if (recursive) {
@@ -78,19 +78,19 @@ pub fn Query(root: wjson.JValue, path: string) -> QueryResult {
                             const nk: string = wjson.KindOf(n);
                             if (nk == "array") {
                                 var x: int32 = 0;
-                                while (x < wjson.Len(n)) { const ch: wjson.JValue = wjson.At(n, x); next.Push(ch); stack.Push(ch); x += 1; }
+                                while (x < wjson.Len(n)) { const ch: wjson.JValue = wjson.At(n, x); next.Values.Push(ch); stack.Push(ch); x += 1; }
                             } else if (nk == "object") {
                                 const ks: [string] = wjson.Keys(n);
                                 var y: int32 = 0;
-                                while (y < ks.Len()) { const ch2: wjson.JValue = wjson.Get(n, ks[y]); next.Push(ch2); stack.Push(ch2); y += 1; }
+                                while (y < ks.Len()) { const ch2: wjson.JValue = wjson.Get(n, ks[y]); next.Values.Push(ch2); stack.Push(ch2); y += 1; }
                             }
                         }
                     } else {
-                        ExpandWildcard(cur[a], next);
+                        next.ExpandWildcard(cur[a]);
                     }
                     a += 1;
                 }
-                cur = next; i += 1; continue;
+                cur = next.Values; i += 1; continue;
             }
             var start: int32 = i;
             while (i < path.Len()) {
@@ -103,14 +103,14 @@ pub fn Query(root: wjson.JValue, path: string) -> QueryResult {
                 return new QueryResult { Ok: false, Error: "empty_key", Values: v };
             }
             const key: string = path.Substr(start, i - start);
-            const out: List<wjson.JValue> = List.New();
+            const out = Empty();
             var b: int32 = 0;
             while (b < cur.Len()) {
-                if (recursive) { CollectDesc(cur[b], key, out); }
-                else if (wjson.KindOf(cur[b]) == "object" && wjson.HasKey(cur[b], key)) { out.Push(wjson.Get(cur[b], key)); }
+                if (recursive) { out.CollectDesc(cur[b], key); }
+                else if (wjson.KindOf(cur[b]) == "object" && wjson.HasKey(cur[b], key)) { out.Values.Push(wjson.Get(cur[b], key)); }
                 b += 1;
             }
-            cur = out; continue;
+            cur = out.Values; continue;
         }
         if (c == "[") {
             var end: int32 = i + 1;
@@ -121,24 +121,24 @@ pub fn Query(root: wjson.JValue, path: string) -> QueryResult {
                 return new QueryResult { Ok: false, Error: "missing_]", Values: v };
             }
             const token: string = path.Substr(i + 1, end - i - 1).Trim();
-            const out2: List<wjson.JValue> = List.New();
+            const out2 = Empty();
             var a2: int32 = 0;
             if (token == "*") {
-                while (a2 < cur.Len()) { ExpandWildcard(cur[a2], out2); a2 += 1; }
+                while (a2 < cur.Len()) { out2.ExpandWildcard(cur[a2]); a2 += 1; }
             } else if (token.StartsWith("'") || token.StartsWith("\"")) {
                 const key2: string = Unquote(token);
                 while (a2 < cur.Len()) {
-                    if (wjson.KindOf(cur[a2]) == "object" && wjson.HasKey(cur[a2], key2)) { out2.Push(wjson.Get(cur[a2], key2)); }
+                    if (wjson.KindOf(cur[a2]) == "object" && wjson.HasKey(cur[a2], key2)) { out2.Values.Push(wjson.Get(cur[a2], key2)); }
                     a2 += 1;
                 }
             } else {
                 const idx: int64 = token.ToI64();
                 while (a2 < cur.Len()) {
-                    if (wjson.KindOf(cur[a2]) == "array" && idx >= 0 && idx < wjson.Len(cur[a2])) { out2.Push(wjson.At(cur[a2], idx as int32)); }
+                    if (wjson.KindOf(cur[a2]) == "array" && idx >= 0 && idx < wjson.Len(cur[a2])) { out2.Values.Push(wjson.At(cur[a2], idx as int32)); }
                     a2 += 1;
                 }
             }
-            cur = out2; i = end + 1; continue;
+            cur = out2.Values; i = end + 1; continue;
         }
         const v3: List<wjson.JValue> = List.New();
         return new QueryResult { Ok: false, Error: "unexpected_char:" + c, Values: v3 };
