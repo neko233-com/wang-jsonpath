@@ -1,0 +1,186 @@
+// Bounded JSONPath subset over the exact shared WangJson DOM.
+import WangJson;
+import JsonWire;
+
+pub class QueryResult{Ok:bool;Error:string;Values:List<WangJson.JValue>;Visited:int32;}
+class Step{Kind:string;Key:string;Index:int32;}
+class Plan{Ok:bool;Error:string;Steps:List<Step>;}
+
+fn Bare(c:string)->bool{
+    return (c>="A"&&c<="Z")||(c>="a"&&c<="z")||(c>="0"&&c<="9")||c=="_"||c=="-";
+}
+fn Digit(c:string)->bool{return c>="0"&&c<="9";}
+fn Blank(c:string)->bool{return c==" "||c=="\t"||c=="\r"||c=="\n";}
+fn PlanFailure(error:string)->Plan{return new Plan{Ok:false,Error:error,Steps:List.New()};}
+
+class PathParser{
+    Text:string;At:int32;Error:string;
+    fn Peek()->string{if(self.At>=self.Text.Len()){return "";}return self.Text.Substr(self.At,1);}
+    fn Space(){while(Blank(self.Peek())){self.At+=1;}}
+    fn Quoted()->string{
+        const quote=self.Peek();self.At+=1;
+        const parts:List<string> = List.New();parts.Push("\"");
+        var closed=false;
+        while(self.At<self.Text.Len()){
+            const c=self.Peek();self.At+=1;
+            if(c==quote){closed=true;break;}
+            if(c=="\\"){
+                if(self.At>=self.Text.Len()){break;}
+                const e=self.Peek();self.At+=1;
+                if(quote=="'"&&e=="'"){parts.Push("'");}
+                else{parts.Push("\\"+e);}
+            }else if(c=="\""){parts.Push("\\\"");}
+            else{parts.Push(c);}
+        }
+        if(!closed){self.Error="unterminated_quoted_key";return "";}
+        parts.Push("\"");
+        const raw=parts.Join("").AsBytes();
+        const decoded=JsonWire.decode_string_window(raw,0,raw.Len(),raw.Len(),4096);
+        if(!decoded.ok){self.Error="invalid_quoted_key";return "";}
+        return decoded.data.AsString();
+    }
+    fn ReadPlan(maxSteps:int32)->Plan{
+        const steps:List<Step> = List.New();
+        if(self.Peek()!="$"){return PlanFailure("path_must_start_with_$");}
+        self.At+=1;
+        while(self.At<self.Text.Len()){
+            if(steps.Len()>=maxSteps){return PlanFailure("step_limit");}
+            const c=self.Peek();
+            if(c=="."){
+                self.At+=1;var recursive=false;
+                if(self.Peek()=="."){recursive=true;self.At+=1;}
+                if(self.Peek()=="*"){
+                    self.At+=1;var kind="wildcard";if(recursive){kind="desc_all";}
+                    steps.Push(new Step{Kind:kind,Key:"",Index:0});continue;
+                }
+                const start=self.At;while(Bare(self.Peek())){self.At+=1;}
+                if(start==self.At){return PlanFailure("empty_or_invalid_dot_key");}
+                var kind="key";if(recursive){kind="desc_key";}
+                steps.Push(new Step{Kind:kind,Key:self.Text.Substr(start,self.At-start),Index:0});
+                continue;
+            }
+            if(c=="["){
+                self.At+=1;self.Space();
+                const next=self.Peek();
+                if(next=="*"){self.At+=1;steps.Push(new Step{Kind:"wildcard",Key:"",Index:0});}
+                else if(next=="'"||next=="\""){
+                    const key=self.Quoted();if(self.Error!=""){return PlanFailure(self.Error);}
+                    steps.Push(new Step{Kind:"key",Key:key,Index:0});
+                }else{
+                    const start=self.At;var index:int64=0;
+                    while(Digit(self.Peek())){
+                        const digit=self.Peek().ToI64();
+                        if(index>(2147483647-digit)/10){return PlanFailure("index_range");}
+                        index=index*10+digit;self.At+=1;
+                    }
+                    if(start==self.At||(self.At-start>1&&self.Text.Substr(start,1)=="0")){return PlanFailure("invalid_index");}
+                    steps.Push(new Step{Kind:"index",Key:"",Index:index as int32});
+                }
+                self.Space();if(self.Peek()!="]"){return PlanFailure("missing_]");}
+                self.At+=1;continue;
+            }
+            return PlanFailure("unexpected_char:"+c);
+        }
+        return new Plan{Ok:true,Error:"",Steps:steps};
+    }
+}
+
+class Collector{
+    Values:List<WangJson.JValue>;
+    Visits:int32;MaxVisits:int32;MaxResults:int32;MaxDepth:int32;Error:string;
+    fn Charge()->bool{
+        if(self.Error!=""){return false;}
+        if(self.Visits>=self.MaxVisits){self.Error="visit_limit";return false;}
+        self.Visits+=1;return true;
+    }
+    fn Emit(value:WangJson.JValue){
+        if(self.Error!=""){return;}
+        if(self.Values.Len()>=self.MaxResults){self.Error="result_limit";return;}
+        // Explicit new shared wrapper, not a borrowed parameter stored as owned.
+        self.Values.Push(WangJson.Pointer(value,""));
+    }
+    fn Wildcard(v:WangJson.JValue){
+        if(!self.Charge()){return;}
+        const k=WangJson.KindOf(v);const count=WangJson.Len(v);
+        if(count>self.MaxVisits-self.Visits){self.Error="visit_limit";return;}
+        if(count>self.MaxResults-self.Values.Len()){self.Error="result_limit";return;}
+        if(k=="array"){
+            for i in 0..count{
+                if(!self.Charge()){return;}self.Emit(WangJson.At(v,i));
+            }
+        }else if(k=="object"){
+            const keys=WangJson.Keys(v);
+            for i in 0..keys.Len(){
+                if(!self.Charge()){return;}self.Emit(WangJson.Get(v,keys[i]));
+            }
+        }
+    }
+    fn Descend(v:WangJson.JValue,key:string,all:bool,depth:int32){
+        if(self.Error!=""){return;}
+        if(depth>self.MaxDepth){self.Error="depth_limit";return;}
+        if(!self.Charge()){return;}
+        const k=WangJson.KindOf(v);
+        if(!all&&k=="object"&&WangJson.HasKey(v,key)){self.Emit(WangJson.Get(v,key));}
+        if(self.Error!=""){return;}
+        const count=WangJson.Len(v);
+        if(count>self.MaxVisits-self.Visits){self.Error="visit_limit";return;}
+        if(k=="array"){
+            for i in 0..count{
+                if(self.Error!=""){return;}
+                const child=WangJson.At(v,i);
+                if(all){self.Emit(child);}
+                self.Descend(child,key,all,depth+1);
+            }
+        }else if(k=="object"){
+            const keys=WangJson.Keys(v);
+            for i in 0..keys.Len(){
+                if(self.Error!=""){return;}
+                const child=WangJson.Get(v,keys[i]);
+                if(all){self.Emit(child);}
+                self.Descend(child,key,all,depth+1);
+            }
+        }
+    }
+    fn Select(v:WangJson.JValue,step:Step){
+        if(step.Kind=="wildcard"){self.Wildcard(v);return;}
+        if(step.Kind=="desc_key"||step.Kind=="desc_all"){self.Descend(v,step.Key,step.Kind=="desc_all",0);return;}
+        if(!self.Charge()){return;}
+        const kind=WangJson.KindOf(v);
+        if(step.Kind=="key"&&kind=="object"&&WangJson.HasKey(v,step.Key)){self.Emit(WangJson.Get(v,step.Key));}
+        else if(step.Kind=="index"&&kind=="array"&&step.Index<WangJson.Len(v)){self.Emit(WangJson.At(v,step.Index));}
+    }
+}
+
+fn Refusal(error:string,visits:int32)->QueryResult{return new QueryResult{Ok:false,Error:error,Values:List.New(),Visited:visits};}
+
+pub fn QueryLimited(root:WangJson.JValue,path:string,maxResults:int32,maxVisits:int32,maxDepth:int32,maxSteps:int32)->QueryResult{
+    if(maxResults<1||maxResults>4096||maxVisits<1||maxVisits>65536||maxDepth<0||maxDepth>64||maxSteps<0||maxSteps>64){
+        return Refusal("invalid_limits",0);
+    }
+    if(path.Len()>4096||path.AsBytes().Len()>4096){return Refusal("path_limit",0);}
+    const parser=new PathParser{Text:path,At:0,Error:""};
+    const plan=parser.ReadPlan(maxSteps);
+    if(!plan.Ok){return Refusal(plan.Error,0);}
+    var cur:List<WangJson.JValue> = List.New();
+    cur.Push(WangJson.Pointer(root,""));
+    var visits:int32=0;
+    for i in 0..plan.Steps.Len(){
+        const collector=new Collector{Values:List.New(),Visits:visits,MaxVisits:maxVisits,MaxResults:maxResults,MaxDepth:maxDepth,Error:""};
+        const step=plan.Steps.Get(i);
+        for j in 0..cur.Len(){
+            collector.Select(cur.Get(j),step);
+            if(collector.Error!=""){return Refusal(collector.Error,collector.Visits);}
+        }
+        visits=collector.Visits;cur=collector.Values;
+    }
+    return new QueryResult{Ok:true,Error:"",Values:cur,Visited:visits};
+}
+
+pub fn Query(root:WangJson.JValue,path:string)->QueryResult{return QueryLimited(root,path,4096,65536,64,64);}
+pub fn First(root:WangJson.JValue,path:string)->WangJson.JValue{
+    const r=Query(root,path);if(!r.Ok||r.Values.Len()==0){return WangJson.Null();}
+    return WangJson.Pointer(r.Values.Get(0),"");
+}
+pub fn Count(root:WangJson.JValue,path:string)->int64{
+    const r=Query(root,path);if(!r.Ok){return 0;}return r.Values.Len() as int64;
+}

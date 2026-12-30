@@ -1,44 +1,76 @@
-import "../src/lib.wang" as jp;
-import wjson;
+import "../src/JsonPath.wang" as JsonPathCodec;
+import WangJson;
 
 @Version("1")
 
 @Test
 fn RootSelectionRetainsMembersAndDistinguishesNull() {
-    const doc = wjson.Parse(r#"{"rows":[{"x":null},{"x":1}]}"#);
-    const selected = jp.Query(doc.Root, "$");
+    const doc = WangJson.Parse(r#"{"rows":[{"x":null},{"x":1}]}"#);
+    const selected = JsonPathCodec.Query(doc.Root, "$");
     Assert(selected.Ok);
     AssertEq(selected.Values.Len(), 1);
     const root = selected.Values.Get(0);
-    AssertEq(jp.Count(root, "$..x"), 2);
-    AssertEq(jp.Count(root, "$..missing"), 0);
-    AssertEq(jp.Count(root, "$..*"), 5);
-    wjson.Set(doc.Root, "extra", wjson.Null());
-    AssertEq(jp.Count(root, "$.extra"), 1);
+    AssertEq(JsonPathCodec.Count(root, "$..x"), 2);
+    AssertEq(JsonPathCodec.Count(root, "$..missing"), 0);
+    AssertEq(JsonPathCodec.Count(root, "$..*"), 5);
+    WangJson.Set(doc.Root, "extra", WangJson.Null());
+    AssertEq(JsonPathCodec.Count(root, "$.extra"), 1);
 }
 
 @Test
 fn queries_keys_arrays_wildcards_and_descent(){
-    const doc = wjson.Parse(r#"{"store":{"book":[{"title":"A","price":5},{"title":"B","price":8}],"open":true},"id":7}"#);
+    const doc = WangJson.Parse(r#"{"store":{"book":[{"title":"A","price":5},{"title":"B","price":8}],"open":true},"id":7}"#);
     Assert(doc.Ok);
-    AssertEq(wjson.AsInt(jp.First(doc.Root, "$.id")), 7);
-    Assert(jp.First(doc.Root, "$.store.open").BoolVal);
-    AssertEq(wjson.AsString(jp.First(doc.Root, "$.store.book[1].title")), "B");
-    AssertEq(wjson.AsInt(jp.First(doc.Root, "$['store']['book'][0]['price']")), 5);
-    AssertEq(jp.Count(doc.Root, "$.store.book[*]"), 2);
-    AssertEq(jp.Count(doc.Root, "$.store.*"), 2);
-    AssertEq(jp.Count(doc.Root, "$..title"), 2);
-    AssertEq(wjson.AsString(jp.First(doc.Root, "$..title")), "A");
-    AssertEq(jp.Count(doc.Root, "$..price"), 2);
-    AssertEq(jp.Count(doc.Root, "$.store.book[9]"), 0);
-    AssertEq(jp.Count(doc.Root, "$.missing"), 0);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root, "$.id")), 7);
+    Assert(JsonPathCodec.First(doc.Root, "$.store.open").BoolVal);
+    AssertEq(WangJson.AsString(JsonPathCodec.First(doc.Root, "$.store.book[1].title")), "B");
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root, "$['store']['book'][0]['price']")), 5);
+    AssertEq(JsonPathCodec.Count(doc.Root, "$.store.book[*]"), 2);
+    AssertEq(JsonPathCodec.Count(doc.Root, "$.store.*"), 2);
+    AssertEq(JsonPathCodec.Count(doc.Root, "$..title"), 2);
+    AssertEq(WangJson.AsString(JsonPathCodec.First(doc.Root, "$..title")), "A");
+    AssertEq(JsonPathCodec.Count(doc.Root, "$..price"), 2);
+    AssertEq(JsonPathCodec.Count(doc.Root, "$.store.book[9]"), 0);
+    AssertEq(JsonPathCodec.Count(doc.Root, "$.missing"), 0);
 }
 
 @Test
 fn rejects_malformed_paths(){
-    const doc = wjson.Parse(r#"{"a":1}"#);
-    Assert(!jp.Query(doc.Root, "a.b").Ok);
-    Assert(!jp.Query(doc.Root, "$.a[0").Ok);
-    Assert(!jp.Query(doc.Root, "$.").Ok);
-    Assert(jp.Query(doc.Root, "$.a").Ok);
+    const doc = WangJson.Parse(r#"{"a":1}"#);
+    Assert(!JsonPathCodec.Query(doc.Root, "a.b").Ok);
+    Assert(!JsonPathCodec.Query(doc.Root, "$.a[0").Ok);
+    Assert(!JsonPathCodec.Query(doc.Root, "$.").Ok);
+    Assert(JsonPathCodec.Query(doc.Root, "$.a").Ok);
+}
+
+@Test
+fn ExactQuotedKeysAndMalformedIndexes(){
+    const doc=WangJson.Parse(r#"{"a.b":{"x]y":7,"q\"z":8,"it's":9,"\\":10,"骨𥫗":11},"rows":[12,13],"":14}"#);
+    Assert(doc.Ok);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root,r#"$["a.b"]['x]y']"#)),7);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root,r#"$["a.b"]["q\"z"]"#)),8);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root,r#"$["a.b"]['it\'s']"#)),9);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root,r#"$["a.b"]["\\"]"#)),10);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root,r#"$["a.b"]["\u9aa8\ud856\uded7"]"#)),11);
+    AssertEq(WangJson.AsInt(JsonPathCodec.First(doc.Root,r#"$[""]"#)),14);
+    for bad in ["$.rows[bogus]","$.rows[00]","$.rows[-1]","$.rows[+1]","$.rows[2147483648]","$.rows[1.0]","$.rows[1x]","$..","$.a b","$.a[*x]",r#"$['oops]"#,r#"$["\uD800"]"#]{
+        const q=JsonPathCodec.Query(doc.Root,bad);Assert(!q.Ok);AssertEq(q.Values.Len(),0);AssertEq(q.Visited,0);
+    }
+}
+@Test
+fn BoundedResultsVisitsDepthStepsAndCycles(){
+    const doc=WangJson.Parse(r#"{"rows":[{"x":1},{"x":2},{"x":3}]}"#);
+    Assert(doc.Ok);
+    const results=JsonPathCodec.QueryLimited(doc.Root,"$.rows[*]",2,32,8,4);
+    Assert(!results.Ok);AssertEq(results.Error,"result_limit");AssertEq(results.Values.Len(),0);
+    const visits=JsonPathCodec.QueryLimited(doc.Root,"$.rows[*].x",8,5,8,4);
+    Assert(!visits.Ok);AssertEq(visits.Error,"visit_limit");AssertEq(visits.Values.Len(),0);
+    AssertEq(JsonPathCodec.QueryLimited(doc.Root,"$.rows[*]",8,32,8,1).Error,"step_limit");
+    AssertEq(JsonPathCodec.QueryLimited(doc.Root,"$..x",8,32,1,2).Error,"depth_limit");
+    const exact=JsonPathCodec.QueryLimited(doc.Root,"$.rows[*].x",3,32,8,4);
+    Assert(exact.Ok);AssertEq(exact.Values.Len(),3);AssertEq(WangJson.AsInt(exact.Values.Get(2)),3);
+    const loop=WangJson.NewArray();WangJson.Push(loop,loop);
+    const q=JsonPathCodec.QueryLimited(loop,"$..*",8,32,3,2);
+    Assert(!q.Ok);AssertEq(q.Error,"depth_limit");AssertEq(q.Values.Len(),0);
+    loop.Arr.Clear();
 }

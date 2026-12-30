@@ -2,25 +2,6 @@
 
 English | [简体中文](README-CN.md)
 
-JSONPath query subset built as a real dependency on `wang-json`. Supports `$.a.b[0]`, `['key']` / `["key"]`, `[index]`, `[*]` / `.*`, and `..key` recursive descent.
+Bounded read-only JSONPath subset over exact shared WangJson. Query/QueryLimited supports $, .bareKey (ASCII letters/digits/_/-), ['key'] and ["key"] with exact JSON escapes and single-quote escape, [nonnegative canonical int32 index], [*], .*, ..key, ..*. Bracket quotes retain literal dots, closing brackets, empty keys and Unicode; malformed syntax/quotes/index (negative, plus, leading zero, overflow) is rejected before traversal. No filters/slices/unions or complete JSONPath standard claim. Limits: 4096 UTF-8 path bytes, caller 1..4096 results/intermediate per step, 1..65536 total node visits, depth 0..64 for recursive descent (root depth0), steps 0..64. QueryResult.Ok/Error/Values/Visited, no partial results on refusal. Root/shared object/array members retain existing identity (no deep copy), exact null match is distinct from missing; cycle traversal bounded (does not collect cycles). First returns null for refusal/no match and Count returns0; use Query for distinction. Recursive wildcard uses preorder descendants, object order follows WangJson keys, array order preserved.
 
-## Dependency
-
-```toml
-[dependencies]
-wjson = { git = "https://github.com/neko233-com/wang-json", tag = "v0.1.0" }
-jsonpath = { git = "https://github.com/neko233-com/wang-jsonpath", tag = "v0.1.0" }
-```
-
-## API
-
-- `Query(root, path) -> QueryResult` (`Ok`, `Error`, `Values`)
-- `First(root, path) -> JValue` (`Null` when missing)
-- `Count(root, path) -> int64`
-
-## Test
-
-```bash
-wang test tests/JsonPath.test.wang
-wang test --native tests/JsonPath.test.wang
-```
+Use exact consumer alias `JsonPathCodec` and `import JsonPathCodec;`. Distribution name/origin unchanged. Exact WangJson lock commit 773cb30ac82968053c8108b3193bffce6f522b84. Main version0.2.0 corrects malformed legacy behavior; older tags unchanged. Actual CWANG=0 strict compiler19f2689062bb47d7bda30414ebe1b4c352696c47faf16c166d863b6e27d1cc55 root/test strict and 5/5 primary VM; no new native/platform claim.

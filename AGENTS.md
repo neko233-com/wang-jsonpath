@@ -12,3 +12,5 @@
 - Never silently set `CWANG=1` or retry using a hosted toolchain after a stock failure. Unset transitional behavior or a link-only artifact is not proof of stock native execution. Report unsupported targets and actual gaps honestly.
 - `CWANG=1` is restricted to an explicitly selected user-supplied foreign C ABI, dynamic library or external provider. Current official adapters that still need a separately supplied archive may have explicitly selected `CWANG=1` transitional compatibility receipts only; this is not final/default acceptance. Keep exact pins and do not broaden runtime/platform claims.
 <!-- /wang-cwang-policy:v2 -->
+
+Canonical alias JsonPathCodec and dependency WangJson; no legacy lowercase alias fallback, top-level types only. Preserve reviewed exact WangJson lock 773cb30ac82968053c8108b3193bffce6f522b84 and bounded parser/query semantics, not a full standard claim.
